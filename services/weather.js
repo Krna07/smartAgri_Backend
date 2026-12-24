@@ -1,104 +1,83 @@
-// Weather-based irrigation advice — powered by Open-Meteo (free, no API key)
+// Weather-based irrigation advice — powered by WeatherAPI.com
 const axios = require('axios');
 
 const WEATHER_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
 const cache = new Map(); // "lat,lon" -> { data, fetchedAt }
 
-const WEATHER_CODES = {
-  0: 'Clear sky', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast',
-  45: 'Fog', 48: 'Rime fog', 51: 'Light drizzle', 53: 'Drizzle', 55: 'Heavy drizzle',
-  61: 'Light rain', 63: 'Rain', 65: 'Heavy rain', 71: 'Light snow', 73: 'Snow',
-  75: 'Heavy snow', 80: 'Rain showers', 81: 'Rain showers', 82: 'Violent showers',
-  95: 'Thunderstorm', 96: 'Thunderstorm + hail', 99: 'Severe thunderstorm',
-};
-
-const describeCode = (code) => WEATHER_CODES[code] || 'Unknown';
-
 async function fetchWeather(latitude, longitude) {
-  const url =
-    `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}` +
-    `&current=temperature_2m,relative_humidity_2m,precipitation,weather_code` +
-    `&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,precipitation` +
-    `&forecast_days=1&timezone=auto`;
-
+  const apiKey = process.env.WEATHER_API_KEY;
+  const url = `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}&q=${latitude},${longitude}&days=1&aqi=no&alerts=no`;
   const response = await axios.get(url, { timeout: 8000 });
   return response.data;
 }
 
-function getForecastHours(weather, horizon = 12) {
-  const h = weather.hourly || {};
-  const times = h.time || [];
-  const now = Date.now();
-  const out = [];
-  for (let i = 0; i < times.length && out.length < horizon; i++) {
-    const t = new Date(times[i]).getTime();
-    if (t < now - 60 * 60 * 1000) continue; // skip past hours
-    out.push({
-      time: times[i],
-      temperature: h.temperature_2m?.[i] ?? null,
-      humidity: h.relative_humidity_2m?.[i] ?? null,
-      rainProbability: h.precipitation_probability?.[i] ?? 0,
-      rainMm: h.precipitation?.[i] ?? 0,
-    });
-  }
-  return out;
-}
+function buildAdvice(data, avgSoilMoisture) {
+  const current  = data.current  || {};
+  const forecast = data.forecast?.forecastday?.[0] || {};
+  const hours    = forecast.hour || [];
 
-function findIncomingRain(hours, horizon = 6) {
-  // Rain counts as "expected" if probability >= 50% or forecast mm >= 1 within horizon hours
-  for (let i = 0; i < Math.min(hours.length, horizon); i++) {
-    const hh = hours[i];
-    if ((hh.rainProbability ?? 0) >= 50 || (hh.rainMm ?? 0) >= 1) {
-      return { expected: true, withinHours: i + 1, probability: hh.rainProbability, mm: hh.rainMm };
+  const now = Date.now();
+
+  // Find upcoming rain in the next 6 hours
+  let rainExpected = false;
+  let rainWithinHours = null;
+  let rainProbability = null;
+  let rainMm = null;
+
+  for (const h of hours) {
+    const hTime = new Date(h.time).getTime();
+    if (hTime < now - 60 * 60 * 1000) continue; // skip past hours
+    const hoursAway = Math.round((hTime - now) / (60 * 60 * 1000));
+    if (hoursAway > 6) break;
+    if ((h.chance_of_rain ?? 0) >= 50 || (h.precip_mm ?? 0) >= 1) {
+      rainExpected     = true;
+      rainWithinHours  = hoursAway || 1;
+      rainProbability  = h.chance_of_rain;
+      rainMm           = h.precip_mm;
+      break;
     }
   }
-  return { expected: false, withinHours: null, probability: null, mm: null };
-}
 
-function buildAdvice(weather, hours, rain, avgSoilMoisture) {
-  const current = weather.current || {};
-  const temps = hours.map(x => x.temperature).filter(v => typeof v === 'number');
-  const hums = hours.map(x => x.humidity).filter(v => typeof v === 'number');
-  const maxTemp = temps.length ? Math.max(...temps) : (current.temperature_2m ?? 0);
-  const avgHum = hums.length ? hums.reduce((a, b) => a + b, 0) / hums.length : (current.relative_humidity_2m ?? 0);
+  const maxTemp = forecast.day?.maxtemp_c ?? current.temp_c ?? 0;
+  const avgHum  = current.humidity ?? 0;
 
   const soil = typeof avgSoilMoisture === 'number' && !Number.isNaN(avgSoilMoisture)
     ? Math.round(avgSoilMoisture) : null;
 
   const adjustments = [];
   if (maxTemp >= 35) adjustments.push(`High temperature forecast (${Math.round(maxTemp)}°C) — evaporation is high, prefer irrigating early morning or evening and consider a longer cycle.`);
-  if (avgHum >= 80) adjustments.push(`High humidity forecast (${Math.round(avgHum)}%) — soil loses less water, a shorter cycle may be enough.`);
+  if (avgHum >= 80)  adjustments.push(`High humidity (${Math.round(avgHum)}%) — soil loses less water, a shorter cycle may be enough.`);
 
   let decision, reason;
 
-  if (rain.expected) {
+  if (rainExpected) {
     if (soil !== null && soil < 15) {
       decision = 'irrigate-short';
-      reason = `Soil is critically dry (${soil}%) despite rain expected in ${rain.withinHours}h — run a short cycle now, the rain will finish the job.`;
+      reason   = `Soil is critically dry (${soil}%) despite rain expected in ${rainWithinHours}h — run a short cycle now, the rain will finish the job.`;
     } else {
       decision = 'postpone';
-      reason = `Rain expected within ${rain.withinHours}h (${rain.probability}% chance, ~${rain.mm}mm) — postpone irrigation to save water.`;
+      reason   = `Rain expected within ${rainWithinHours}h (${rainProbability}% chance, ~${rainMm}mm) — postpone irrigation to save water.`;
     }
   } else if (soil !== null && soil < 30) {
     decision = 'irrigate';
-    reason = `Average soil moisture is low (${soil}%) and no rain is expected — irrigation recommended now.`;
+    reason   = `Average soil moisture is low (${soil}%) and no rain is expected — irrigation recommended now.`;
   } else {
     decision = 'skip';
-    reason = soil !== null
-      ? `Soil moisture is adequate (${soil}%) and no rain is expected soon — no irrigation needed right now.`
+    reason   = soil !== null
+      ? `Soil moisture is adequate (${soil}%) and no rain expected soon — no irrigation needed right now.`
       : `No rain expected in the next hours — irrigation not urgently needed.`;
   }
 
   return {
-    decision, // 'postpone' | 'irrigate' | 'irrigate-short' | 'skip'
+    decision,
     reason,
     adjustments,
-    rain,
+    rain: { expected: rainExpected, withinHours: rainWithinHours, probability: rainProbability, mm: rainMm },
     soilMoisture: soil,
     forecast: {
-      maxTemp: Math.round(maxTemp),
+      maxTemp:     Math.round(maxTemp),
       avgHumidity: Math.round(avgHum),
-      description: describeCode(current.weather_code),
+      description: current.condition?.text || 'Unknown',
     },
   };
 }
@@ -106,28 +85,42 @@ function buildAdvice(weather, hours, rain, avgSoilMoisture) {
 async function getWeatherReport(latitude, longitude, avgSoilMoisture) {
   const key = `${Number(latitude).toFixed(2)},${Number(longitude).toFixed(2)}`;
   const cached = cache.get(key);
-  let weather;
+  let data;
+
   if (cached && Date.now() - cached.fetchedAt < WEATHER_CACHE_TTL) {
-    weather = cached.data;
+    data = cached.data;
   } else {
-    weather = await fetchWeather(latitude, longitude);
-    cache.set(key, { data: weather, fetchedAt: Date.now() });
+    data = await fetchWeather(latitude, longitude);
+    cache.set(key, { data, fetchedAt: Date.now() });
   }
 
-  const hours = getForecastHours(weather, 12);
-  const rain = findIncomingRain(hours, 6);
-  const advice = buildAdvice(weather, hours, rain, avgSoilMoisture);
+  const current  = data.current  || {};
+  const forecast = data.forecast?.forecastday?.[0] || {};
+  const hours    = forecast.hour || [];
+  const now      = Date.now();
 
-  const current = weather.current || {};
+  const hourly = hours
+    .filter(h => new Date(h.time).getTime() >= now - 60 * 60 * 1000)
+    .slice(0, 12)
+    .map(h => ({
+      time:            h.time,
+      temperature:     h.temp_c,
+      humidity:        h.humidity,
+      rainProbability: h.chance_of_rain,
+      rainMm:          h.precip_mm,
+    }));
+
+  const advice = buildAdvice(data, avgSoilMoisture);
+
   return {
     location: { latitude: Number(latitude), longitude: Number(longitude) },
     current: {
-      temperature: current.temperature_2m,
-      humidity: current.relative_humidity_2m,
-      precipitation: current.precipitation,
-      description: describeCode(current.weather_code),
+      temperature:   current.temp_c,
+      humidity:      current.humidity,
+      precipitation: current.precip_mm,
+      description:   current.condition?.text || 'Unknown',
     },
-    hourly: hours.slice(0, 12),
+    hourly,
     advice,
   };
 }
