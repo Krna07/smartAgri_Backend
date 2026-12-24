@@ -8,7 +8,7 @@ require('dotenv').config();
 
 const app = express();
 const server = http.createServer(app);
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:3001';
+const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:3000';
 const allowedOrigins = [FRONTEND_URL, 'http://localhost:3001', 'http://localhost:3000', 'https://localhost', 'capacitor://localhost', 'ionic://localhost'];
 
 const io = socketIo(server, {
@@ -28,6 +28,7 @@ app.use('/api/auth', require('./routes/auth'));
 app.use('/api/sensors', require('./routes/sensors'));
 app.use('/api/irrigation', require('./routes/irrigation'));
 app.use('/api/notifications', require('./routes/notifications'));
+app.use('/api/weather', require('./routes/weather'));
 
 // Socket.io — frontend real-time
 io.on('connection', (socket) => {
@@ -50,6 +51,7 @@ if (MQTT_BROKER) {
     username: MQTT_USERNAME,
     password: MQTT_PASSWORD,
     reconnectPeriod: 5000,
+    rejectUnauthorized: false,  // HiveMQ Cloud uses self-signed / intermediate cert
   });
 
   mqttClient.on('connect', () => {

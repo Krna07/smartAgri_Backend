@@ -6,6 +6,8 @@ const userSchema = new mongoose.Schema({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   password: { type: String, required: true, minlength: 6 },
   farmName: { type: String, default: 'My Farm' },
+  latitude:  { type: Number, min: -90, max: 90 },
+  longitude: { type: Number, min: -180, max: 180 },
   hasHardware: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now }
 });
