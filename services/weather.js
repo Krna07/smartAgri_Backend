@@ -1,4 +1,6 @@
 // Weather-based irrigation advice — powered by Open-Meteo (free, no API key)
+const axios = require('axios');
+
 const WEATHER_CACHE_TTL = 15 * 60 * 1000; // 15 minutes
 const cache = new Map(); // "lat,lon" -> { data, fetchedAt }
 
@@ -19,15 +21,8 @@ async function fetchWeather(latitude, longitude) {
     `&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,precipitation` +
     `&forecast_days=1&timezone=auto`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) throw new Error(`Open-Meteo responded ${res.status}`);
-    return await res.json();
-  } finally {
-    clearTimeout(timer);
-  }
+  const response = await axios.get(url, { timeout: 8000 });
+  return response.data;
 }
 
 function getForecastHours(weather, horizon = 12) {
