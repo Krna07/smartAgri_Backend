@@ -9,7 +9,8 @@ const sensorSchema = new mongoose.Schema({
   humidity:     { type: Number, default: 0 },
   lastUpdated:  { type: Date, default: Date.now },
   isActive:     { type: Boolean, default: true },
-  isDemo:       { type: Boolean, default: false }
+  isDemo:       { type: Boolean, default: false },
+  moistureThreshold: { type: Number, default: 30, min: 0, max: 100 },
 }, { autoIndex: false });
 
 // sensorId unique per user (compound index only)

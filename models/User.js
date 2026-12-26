@@ -9,6 +9,7 @@ const userSchema = new mongoose.Schema({
   latitude:  { type: Number, min: -90, max: 90 },
   longitude: { type: Number, min: -180, max: 180 },
   hasHardware: { type: Boolean, default: false },
+  pushSubscription: { type: String, default: null },  // Web Push subscription JSON
   createdAt: { type: Date, default: Date.now }
 });
 

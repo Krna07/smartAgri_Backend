@@ -9,6 +9,7 @@ const irrigationLogSchema = new mongoose.Schema({
   timestamp: { type: Date, default: Date.now },
   soilMoistureBefore: { type: Number },
   weatherAdvice: { type: String },
+  waterUsedLitres: { type: Number },  // estimated litres used
   status: { type: String, enum: ['completed', 'in-progress', 'failed'], default: 'completed' }
 });
 

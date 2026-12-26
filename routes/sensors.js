@@ -1,8 +1,9 @@
 const express = require('express');
-const router = express.Router();
-const Sensor = require('../models/Sensor');
+const router  = express.Router();
+const Sensor  = require('../models/Sensor');
 const SensorHistory = require('../models/SensorHistory');
-const auth = require('../middleware/auth');
+const auth    = require('../middleware/auth');
+const { createNotification } = require('./notifications');
 
 // GET all sensors for logged-in user
 router.get('/', auth, async (req, res) => {
@@ -19,8 +20,8 @@ router.get('/history/:sensorId', auth, async (req, res) => {
   try {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const history = await SensorHistory.find({
-      userId:   req.user._id,
-      sensorId: req.params.sensorId,
+      userId:    req.user._id,
+      sensorId:  req.params.sensorId,
       timestamp: { $gte: since },
     }).sort({ timestamp: 1 }).limit(200);
     res.json(history);
@@ -29,7 +30,7 @@ router.get('/history/:sensorId', auth, async (req, res) => {
   }
 });
 
-// POST /update — from IoT hardware
+// POST /update — from IoT hardware or simulator
 router.post('/update', async (req, res) => {
   try {
     const { sensorId, soilMoisture, temperature, humidity, userId, plantRow, isDemo } = req.body;
@@ -41,8 +42,7 @@ router.post('/update', async (req, res) => {
     if (temperature  !== undefined) updateFields.temperature  = temperature;
     if (humidity     !== undefined) updateFields.humidity     = humidity;
     if (soilMoisture !== undefined) updateFields.soilMoisture = soilMoisture;
-    if (isDemo       !== undefined) updateFields.isDemo       = isDemo;
-    else updateFields.isDemo = false;
+    updateFields.isDemo = isDemo !== undefined ? isDemo : false;
 
     const sensor = await Sensor.findOneAndUpdate(
       { userId, sensorId },
@@ -50,7 +50,7 @@ router.post('/update', async (req, res) => {
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
 
-    // Save to history collection
+    // Save to history
     await SensorHistory.create({
       userId, sensorId,
       plantRow:     sensor.plantRow,
@@ -65,24 +65,72 @@ router.post('/update', async (req, res) => {
       await User.findByIdAndUpdate(userId, { hasHardware: true });
     }
 
-    req.app.get('io').to(`user_${userId}`).emit('sensorUpdate', sensor);
+    const io = req.app.get('io');
+    io.to(`user_${userId}`).emit('sensorUpdate', sensor);
 
-    if (soilMoisture !== undefined && soilMoisture < 30) {
+    // Low moisture alert — uses per-sensor threshold (default 30%)
+    const threshold = sensor.moistureThreshold ?? 30;
+    if (soilMoisture !== undefined && soilMoisture < threshold) {
       const alertMsg = `Low soil moisture in ${sensor.plantRow} (${soilMoisture}%)`;
-      req.app.get('io').to(`user_${userId}`).emit('irrigationAlert', {
+      io.to(`user_${userId}`).emit('irrigationAlert', {
         plantRow: sensor.plantRow, soilMoisture, message: alertMsg,
       });
-      if (!global.notifStore) global.notifStore = {};
-      if (!global.notifStore[userId]) global.notifStore[userId] = [];
-      const n = { id: Date.now(), message: alertMsg, type: 'warning', plantRow: sensor.plantRow, timestamp: new Date(), read: false };
-      global.notifStore[userId].unshift(n);
-      if (global.notifStore[userId].length > 100) global.notifStore[userId].splice(100);
-      req.app.get('io').to(`user_${userId}`).emit('newNotification', n);
+      await createNotification(io, userId, {
+        message: alertMsg, type: 'warning', plantRow: sensor.plantRow,
+      });
     }
 
     res.json(sensor);
   } catch (err) {
     res.status(400).json({ message: err.message });
+  }
+});
+
+// GET /export/:sensorId — download last 7 days as CSV
+router.get('/export/:sensorId', auth, async (req, res) => {
+  try {
+    const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const history = await SensorHistory.find({
+      userId:    req.user._id,
+      sensorId:  req.params.sensorId,
+      timestamp: { $gte: since },
+    }).sort({ timestamp: 1 });
+
+    const rows = [
+      ['Timestamp', 'Plant Row', 'Soil Moisture (%)', 'Temperature (°C)', 'Humidity (%)'],
+      ...history.map(h => [
+        new Date(h.timestamp).toISOString(),
+        h.plantRow,
+        h.soilMoisture,
+        h.temperature,
+        h.humidity,
+      ]),
+    ];
+
+    const csv = rows.map(r => r.map(v => `"${v}"`).join(',')).join('\n');
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', `attachment; filename="${req.params.sensorId}_history.csv"`);
+    res.send(csv);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// PATCH /:sensorId/threshold — update moisture threshold for a sensor
+router.patch('/:sensorId/threshold', auth, async (req, res) => {
+  try {
+    const { threshold } = req.body;
+    if (threshold === undefined || threshold < 0 || threshold > 100)
+      return res.status(400).json({ message: 'threshold must be 0-100' });
+    const sensor = await Sensor.findOneAndUpdate(
+      { userId: req.user._id, sensorId: req.params.sensorId },
+      { moistureThreshold: threshold },
+      { new: true }
+    );
+    if (!sensor) return res.status(404).json({ message: 'Sensor not found' });
+    res.json(sensor);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 });
 
