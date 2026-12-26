@@ -86,7 +86,7 @@ router.post('/update', async (req, res) => {
   }
 });
 
-// GET /export/:sensorId — download last 7 days as CSV
+// GET /export/:sensorId — download available history (up to 7 days) as CSV
 router.get('/export/:sensorId', auth, async (req, res) => {
   try {
     const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -96,18 +96,36 @@ router.get('/export/:sensorId', auth, async (req, res) => {
       timestamp: { $gte: since },
     }).sort({ timestamp: 1 });
 
+    const sensor = await Sensor.findOne({ userId: req.user._id, sensorId: req.params.sensorId });
+    const plantRow = sensor?.plantRow || req.params.sensorId;
+
+    if (history.length === 0) {
+      // Return a CSV with just headers and a note
+      const csv = [
+        `# No data available for ${plantRow} in the last 7 days`,
+        '"Timestamp","Plant Row","Soil Moisture (%)","Temperature (°C)","Humidity (%)"',
+      ].join('\n');
+      res.setHeader('Content-Type', 'text/csv');
+      res.setHeader('Content-Disposition', `attachment; filename="${req.params.sensorId}_history.csv"`);
+      return res.send(csv);
+    }
+
+    const firstDate = new Date(history[0].timestamp).toLocaleDateString();
+    const lastDate  = new Date(history[history.length - 1].timestamp).toLocaleDateString();
+
     const rows = [
-      ['Timestamp', 'Plant Row', 'Soil Moisture (%)', 'Temperature (°C)', 'Humidity (%)'],
+      `# ${plantRow} — sensor history from ${firstDate} to ${lastDate} (${history.length} readings)`,
+      '"Timestamp","Plant Row","Soil Moisture (%)","Temperature (°C)","Humidity (%)"',
       ...history.map(h => [
         new Date(h.timestamp).toISOString(),
         h.plantRow,
         h.soilMoisture,
         h.temperature,
         h.humidity,
-      ]),
+      ].map(v => `"${v}"`).join(',')),
     ];
 
-    const csv = rows.map(r => r.map(v => `"${v}"`).join(',')).join('\n');
+    const csv = rows.join('\n');
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', `attachment; filename="${req.params.sensorId}_history.csv"`);
     res.send(csv);
